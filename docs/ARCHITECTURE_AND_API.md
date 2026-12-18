@@ -7,19 +7,21 @@
 - **`WorkOrder`（属地执行工单）**：归属 `ServiceCase` 下的一条或多条单次就医执行记录。发生跨城转诊时，总部或主责管家向目标城市合伙人（`executor_tenant_id`）派发子工单并指定属地持证陪诊师（`local_executor_id`）。
 
 ### 1.2 工单履约与 SOP 节点状态机
-`PENDING_DISPATCH` →（LMS 持证校验通过 + 激活 ABAC + 生成虚拟中间号）→ `IN_PROGRESS` →（LBS 500 米电子围栏顺序打卡：`ARRIVED` → `REGISTERED` → `WAITING` → `IN_CONSULT` → `EXAM` → `COMPLETED`）→（结案回收 ABAC + 清空虚拟号 + 写入 T+3 清分账本）→ `COMPLETED`。
+`PENDING_DISPATCH` →（LMS 持证校验通过 + 激活 ABAC + 生成虚拟中间号，禁止对已结案工单重复派发）→ `IN_PROGRESS` →（LBS 500 米电子围栏严格状态转移：`ARRIVED` → `REGISTERED` → `WAITING` → `IN_CONSULT` → [`EXAM` →] `COMPLETED`，禁止重复、跳步与逆序）→（校验已抵达打卡后结案，立即回收 ABAC + 清空虚拟号 + 写入 T+3 清分账本）→ `COMPLETED`。
 
 ## 2. 安全与合规红线实现
 
 | 安全机制 | 实现位置 | 校验规则 |
 | --- | --- | --- |
 | **PII/PHI 分表 + AES-256-GCM** | `app/core/security.py`、`database/001_postgres_rls_schema.sql` | 姓名/手机/身份证入 `patient_pii`，过敏史/病史入 `patient_phi`，均采用 AES-256-GCM 独立加密。 |
-| **多租户硬隔离** | `app/core/security.py`、`enforce_tenant_access()` | 所有接口仅采信 JWT 中的 `tenant_id`；跨合伙人查询直接返回 `403`。 |
-| **LMS 持证门禁** | `app/modules/workorders_sop/router.py` | 未持证陪诊师（`lms_certified = 0`）派单直接返回 `403`。 |
-| **动态 ABAC 防飞单** | `GET /api/workorders/{id}/patient-brief` | 仅在 `status IN ('ACCEPTED','IN_PROGRESS')` 且 `phi_access_active = 1` 时返回脱敏病史与虚拟号；结案后立刻返回 `403`。 |
+| **多租户硬隔离 + PG RLS** | `app/core/security.py`、`app/core/database.py`、`backend/alembic/` | 仅采信 HS256 JWT 中的 `tenant_id`/`role`；PostgreSQL 16 下使用 `escort_runtime`（`NOBYPASSRLS`）+ 14 张核心表 `FORCE ROW LEVEL SECURITY` 事务上下文注入。 |
+| **LMS 持证门禁** | `app/modules/workorders_sop/router.py` | 未持证陪诊师（`lms_certified = False`）或非 `PENDING_DISPATCH` 工单派单直接拦截。 |
+| **动态 ABAC 防飞单** | `GET /api/workorders/{id}/patient-brief`、`GET /api/cases/{id}` | `ESCORT` 仅可在 `status IN ('ACCEPTED','IN_PROGRESS')` 且 `phi_access_active = True` 时访问脱敏病史与虚拟号；`/api/cases/{id}` 物理禁止 `ESCORT` 访问以防绕过。 |
+| **患者与院方最小权限** | `GET /api/workorders`、`GET /api/b2b/b2h/projects`、`GET /api/dashboard/overview` | `PATIENT` 仅见本人下单工单；`HOSPITAL_ADMIN` 仅管理本院驻点与公益活动；`PARTNER_ADMIN` 看板仅聚合本租户数据。 |
+| **时效性与最小化围观** | `GET /api/cases/watch/{watch_token}` | `watch_token_expires_at` 过期返回 `410`；脱敏视图不暴露临床主诉明文。 |
 | **B端零病历物理阻断** | `app/modules/triage_cases/router.py`、`app/modules/b2h_b2b/router.py` | `B2B_HR` 角色访问 `/api/cases` 与 `/api/workorders` 均返回 `403`，仅可访问 `/api/b2b/org-report` 聚合指标。 |
-| **跨境医疗数据授权门禁** | `POST /api/crossborder/leads/{id}/convert` | `consent_signed = 0` 时返回 `403`，禁止同步至国内医疗主库。 |
-| **ISO9001 不可篡改审计链** | `app/core/audit.py` + 数据库 `BEFORE UPDATE/DELETE` 触发器 | 每条日志串联前序 `entry_hash` 计算 SHA-256，数据库层物理拦截任何修改/删除。 |
+| **跨境医疗数据授权与 AI 鉴权** | `app/modules/crossborder_ai/router.py` | `consent_signed = False` 时返回 `403`；AI 语音与 OCR 提取接口强制角色鉴权。 |
+| **ISO9001 不可篡改审计链** | `app/core/audit.py` + 数据库触发器 | 并发串行化计算前序 `entry_hash` + SHA-256，数据库层物理拦截 `UPDATE`/`DELETE`。 |
 
 ## 3. 核心 REST API 清单
 

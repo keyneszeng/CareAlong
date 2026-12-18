@@ -12,7 +12,7 @@ services:
       - "5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
-      - ./database/001_postgres_rls_schema.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - ./database/000_init_runtime_role.sql:/docker-entrypoint-initdb.d/000_init_runtime_role.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U escort_app -d escort_platform"]
       interval: 5s
@@ -32,17 +32,20 @@ services:
       dockerfile: Dockerfile
     container_name: escort_backend
     environment:
-      APP_ENV: production
-      JWT_SECRET: ${JWT_SECRET:-replace-with-256bit-secret-in-production}
-      AES_MASTER_KEY_B64: ${AES_MASTER_KEY_B64:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
-      DATABASE_PATH: /app/data/escort_platform.db
+      APP_ENV: ${APP_ENV:-production}
+      JWT_SECRET: ${JWT_SECRET:-replace-with-256bit-secret-in-production-32chars}
+      AES_MASTER_KEY_B64: ${AES_MASTER_KEY_B64:?AES_MASTER_KEY_B64 must be set to a random 32-byte Base64 key}
+      MIGRATION_DATABASE_URL: postgresql+psycopg://escort_app:${POSTGRES_PASSWORD:-ChangeMe_StrongPwd_2026!}@postgres:5432/escort_platform
+      DATABASE_URL: postgresql+psycopg://escort_runtime:${POSTGRES_RUNTIME_PASSWORD:-RuntimePwd_ChangeMe_2026!}@postgres:5432/escort_platform
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
+      ENABLE_DEMO_ENDPOINTS: ${ENABLE_DEMO_ENDPOINTS:-false}
+      WATCH_TOKEN_EXPIRE_HOURS: ${WATCH_TOKEN_EXPIRE_HOURS:-168}
       GEOFENCE_MAX_METERS: "500"
       SETTLEMENT_LOCK_DAYS: "3"
     ports:
       - "8000:8000"
     volumes:
       - ./frontend:/app/frontend:ro
-      - app_data:/app/data
     depends_on:
       postgres:
         condition: service_healthy
@@ -51,4 +54,3 @@ services:
 
 volumes:
   pg_data:
-  app_data:

@@ -2,12 +2,13 @@
 import hashlib
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.core.audit import record_audit_event
+from app.core.config import settings
 from app.core.database import get_conn
 from app.core.security import CurrentUser, encrypt_field, mask_phone, require_roles
 
@@ -71,9 +72,15 @@ def get_i18n_bundle(locale: str):
 
 @router.get("/leads")
 def list_overseas_leads(user: CurrentUser = Depends(require_roles("HQ_ADMIN", "OVERSEAS_ADVISOR"))):
-    with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM overseas_leads ORDER BY created_at DESC").fetchall()
-        return {"items": [dict(r) for r in rows]}
+    with get_conn(user=user) as conn:
+        if user.is_hq:
+            rows = conn.execute("SELECT * FROM overseas_leads ORDER BY created_at DESC").fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM overseas_leads WHERE advisor_id = :uid ORDER BY created_at DESC",
+                {"uid": user.user_id},
+            ).fetchall()
+        return {"items": rows}
 
 
 @router.post("/leads", status_code=status.HTTP_201_CREATED)
@@ -82,14 +89,26 @@ def create_overseas_lead(
     user: CurrentUser = Depends(require_roles("HQ_ADMIN", "OVERSEAS_ADVISOR")),
 ):
     lead_id = f"lead_{secrets.token_hex(4)}"
-    now = datetime.now(timezone.utc).isoformat()
-    with get_conn() as conn:
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+    with get_conn(user=user) as conn:
         conn.execute(
             """
-            INSERT INTO overseas_leads (id, advisor_id, source_channel, locale, timezone, client_alias, intent_summary, consent_signed, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'NEW', ?)
+            INSERT INTO overseas_leads
+                (id, advisor_id, source_channel, locale, timezone, client_alias, intent_summary, consent_signed, status, created_at)
+            VALUES
+                (:id, :advisor_id, :source_channel, :locale, :timezone, :client_alias, :intent_summary, :consent_signed, 'NEW', :created_at)
             """,
-            (lead_id, user.user_id, req.source_channel, req.locale, req.timezone, req.client_alias, req.intent_summary, now),
+            {
+                "id": lead_id,
+                "advisor_id": user.user_id,
+                "source_channel": req.source_channel,
+                "locale": req.locale,
+                "timezone": req.timezone,
+                "client_alias": req.client_alias,
+                "intent_summary": req.intent_summary,
+                "consent_signed": False,
+                "created_at": now,
+            },
         )
         record_audit_event(
             conn,
@@ -111,15 +130,22 @@ def sign_cross_border_consent(
     user: CurrentUser = Depends(require_roles("HQ_ADMIN", "OVERSEAS_ADVISOR")),
 ):
     """Sign electronic Cross-Border Medical Data Authorization prior to domestic transfer."""
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
     consent_hash = hashlib.sha256(f"{lead_id}|{req.signer_name}|{req.consent_version}|{now}".encode("utf-8")).hexdigest()
-    with get_conn() as conn:
-        lead = conn.execute("SELECT * FROM overseas_leads WHERE id = ?", (lead_id,)).fetchone()
+    with get_conn(user=user) as conn:
+        lead = conn.execute("SELECT * FROM overseas_leads WHERE id = :lid", {"lid": lead_id}).fetchone()
         if not lead:
             raise HTTPException(status_code=404, detail="海外线索不存在")
+        if not user.is_hq and lead["advisor_id"] != user.user_id:
+            raise HTTPException(status_code=403, detail="越权拦截：仅负责该线索的顾问或总部可操作")
+
         conn.execute(
-            "UPDATE overseas_leads SET consent_signed = 1, consent_hash = ?, consent_signed_at = ?, status = 'CONSENTED' WHERE id = ?",
-            (consent_hash, now, lead_id),
+            """
+            UPDATE overseas_leads
+            SET consent_signed = :signed, consent_hash = :chash, consent_signed_at = :signed_at, status = 'CONSENTED'
+            WHERE id = :lid
+            """,
+            {"signed": True, "chash": consent_hash, "signed_at": now, "lid": lead_id},
         )
         record_audit_event(
             conn,
@@ -141,11 +167,15 @@ def convert_lead_to_domestic_case(
     user: CurrentUser = Depends(require_roles("HQ_ADMIN", "OVERSEAS_ADVISOR")),
 ):
     """Hard Compliance Gate: block cross-border transfer to domestic medical DB unless electronic consent is signed."""
-    now = datetime.now(timezone.utc).isoformat()
-    with get_conn() as conn:
-        lead = conn.execute("SELECT * FROM overseas_leads WHERE id = ?", (lead_id,)).fetchone()
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+    watch_expires_at = (now_dt + timedelta(hours=settings.watch_token_expire_hours)).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+    with get_conn(user=user) as conn:
+        lead = conn.execute("SELECT * FROM overseas_leads WHERE id = :lid", {"lid": lead_id}).fetchone()
         if not lead:
             raise HTTPException(status_code=404, detail="海外线索不存在")
+        if not user.is_hq and lead["advisor_id"] != user.user_id:
+            raise HTTPException(status_code=403, detail="越权拦截：仅负责该线索的顾问或总部可操作")
         if not lead["consent_signed"]:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -154,35 +184,97 @@ def convert_lead_to_domestic_case(
         if lead["domestic_case_id"]:
             raise HTTPException(status_code=409, detail="该线索已转入国内履约个案")
 
+        hosp = conn.execute("SELECT * FROM hospitals WHERE id = :hid", {"hid": req.hospital_id}).fetchone()
+        if not hosp:
+            raise HTTPException(status_code=404, detail="目标合作医院不存在")
+
         owner = conn.execute("SELECT id, tenant_id FROM users WHERE role = 'PRIMARY_OWNER' LIMIT 1").fetchone()
+        exec_row = conn.execute(
+            "SELECT id FROM tenants WHERE city = :city AND tenant_type IN ('SELF_OP', 'PARTNER') LIMIT 1",
+            {"city": hosp["city"]},
+        ).fetchone()
+        exec_tenant = exec_row["id"] if exec_row else owner["tenant_id"]
+
         patient_id = f"pat_cb_{secrets.token_hex(4)}"
         case_id = f"case_cb_{secrets.token_hex(4)}"
         wo_id = f"wo_cb_{secrets.token_hex(4)}"
         watch_token = f"watch_cb_{secrets.token_urlsafe(10)}"
 
         conn.execute(
-            "INSERT INTO patient_pii (patient_id, tenant_id, owner_user_id, full_name_enc, phone_enc, id_card_enc, phone_masked, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (patient_id, owner["tenant_id"], user.user_id, encrypt_field(lead["client_alias"]), encrypt_field(req.patient_phone), encrypt_field(req.passport_or_id), mask_phone(req.patient_phone), now),
-        )
-        conn.execute(
-            "INSERT INTO patient_phi (patient_id, tenant_id, specialty_tag, allergy_enc, history_enc, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (patient_id, owner["tenant_id"], "跨境国际医疗", encrypt_field("待面诊核实"), encrypt_field(lead["intent_summary"]), now),
+            """
+            INSERT INTO patient_pii (patient_id, tenant_id, owner_user_id, full_name_enc, phone_enc, id_card_enc, phone_masked, created_at)
+            VALUES (:patient_id, :tenant_id, :owner_user_id, :full_name_enc, :phone_enc, :id_card_enc, :phone_masked, :created_at)
+            """,
+            {
+                "patient_id": patient_id,
+                "tenant_id": owner["tenant_id"],
+                "owner_user_id": user.user_id,
+                "full_name_enc": encrypt_field(lead["client_alias"]),
+                "phone_enc": encrypt_field(req.patient_phone),
+                "id_card_enc": encrypt_field(req.passport_or_id),
+                "phone_masked": mask_phone(req.patient_phone),
+                "created_at": now,
+            },
         )
         conn.execute(
             """
-            INSERT INTO service_cases (id, tenant_id, orderer_user_id, patient_id, primary_owner_id, hospital_id, department, service_type, status, family_watch_token, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO patient_phi (patient_id, tenant_id, specialty_tag, allergy_enc, history_enc, updated_at)
+            VALUES (:patient_id, :tenant_id, :specialty_tag, :allergy_enc, :history_enc, :updated_at)
             """,
-            (case_id, owner["tenant_id"], user.user_id, patient_id, owner["id"], req.hospital_id, req.department, "CROSS_BORDER", "TRIAGED", watch_token, now, now),
+            {
+                "patient_id": patient_id,
+                "tenant_id": owner["tenant_id"],
+                "specialty_tag": "跨境国际医疗",
+                "allergy_enc": encrypt_field("待面诊核实"),
+                "history_enc": encrypt_field(lead["intent_summary"]),
+                "updated_at": now,
+            },
         )
         conn.execute(
             """
-            INSERT INTO work_orders (id, case_id, owner_tenant_id, executor_tenant_id, hospital_id, scheduled_at, status, phi_access_active, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+            INSERT INTO service_cases
+                (id, tenant_id, orderer_user_id, patient_id, primary_owner_id, hospital_id, department, service_type, status, family_watch_token, watch_token_expires_at, created_at, updated_at)
+            VALUES
+                (:id, :tenant_id, :orderer_user_id, :patient_id, :primary_owner_id, :hospital_id, :department, :service_type, :status, :family_watch_token, :watch_token_expires_at, :created_at, :updated_at)
             """,
-            (wo_id, case_id, owner["tenant_id"], owner["tenant_id"], req.hospital_id, req.scheduled_at, "PENDING_DISPATCH", now),
+            {
+                "id": case_id,
+                "tenant_id": owner["tenant_id"],
+                "orderer_user_id": user.user_id,
+                "patient_id": patient_id,
+                "primary_owner_id": owner["id"],
+                "hospital_id": req.hospital_id,
+                "department": req.department,
+                "service_type": "CROSS_BORDER",
+                "status": "TRIAGED",
+                "family_watch_token": watch_token,
+                "watch_token_expires_at": watch_expires_at,
+                "created_at": now,
+                "updated_at": now,
+            },
         )
-        conn.execute("UPDATE overseas_leads SET domestic_case_id = ?, status = 'CONVERTED' WHERE id = ?", (case_id, lead_id))
+        conn.execute(
+            """
+            INSERT INTO work_orders
+                (id, case_id, owner_tenant_id, executor_tenant_id, hospital_id, scheduled_at, status, phi_access_active, created_at)
+            VALUES
+                (:id, :case_id, :owner_tenant_id, :executor_tenant_id, :hospital_id, :scheduled_at, 'PENDING_DISPATCH', :phi_access_active, :created_at)
+            """,
+            {
+                "id": wo_id,
+                "case_id": case_id,
+                "owner_tenant_id": owner["tenant_id"],
+                "executor_tenant_id": exec_tenant,
+                "hospital_id": req.hospital_id,
+                "scheduled_at": req.scheduled_at,
+                "phi_access_active": False,
+                "created_at": now,
+            },
+        )
+        conn.execute(
+            "UPDATE overseas_leads SET domestic_case_id = :cid, status = 'CONVERTED' WHERE id = :lid",
+            {"cid": case_id, "lid": lead_id},
+        )
 
         record_audit_event(
             conn,
@@ -192,13 +284,22 @@ def convert_lead_to_domestic_case(
             action="CROSS_BORDER_LEAD_CONVERTED",
             resource_type="SERVICE_CASE",
             resource_id=case_id,
-            payload={"lead_id": lead_id, "consent_hash": lead["consent_hash"]},
+            payload={"lead_id": lead_id, "consent_hash": lead["consent_hash"], "executor_tenant_id": exec_tenant},
         )
-        return {"lead_id": lead_id, "domestic_case_id": case_id, "work_order_id": wo_id, "family_watch_token": watch_token}
+        return {
+            "lead_id": lead_id,
+            "domestic_case_id": case_id,
+            "work_order_id": wo_id,
+            "executor_tenant_id": exec_tenant,
+            "family_watch_token": watch_token,
+        }
 
 
 @router.post("/ai/voice-summary")
-def ai_voice_to_structured_summary(req: VoiceSummaryRequest):
+def ai_voice_to_structured_summary(
+    req: VoiceSummaryRequest,
+    _user: CurrentUser = Depends(require_roles("HQ_ADMIN", "PRIMARY_OWNER", "ESCORT", "OVERSEAS_ADVISOR")),
+):
     """Deterministic structured clinical note extraction from escort voice transcript (cuts recording time >50%)."""
     text = req.transcript.strip()
     days_match = re.search(r"(\d+)\s*(天|周|个月)", text)
@@ -218,7 +319,10 @@ def ai_voice_to_structured_summary(req: VoiceSummaryRequest):
 
 
 @router.post("/ai/ocr-report")
-def ai_ocr_medical_report(req: OcrReportRequest):
+def ai_ocr_medical_report(
+    req: OcrReportRequest,
+    _user: CurrentUser = Depends(require_roles("HQ_ADMIN", "PRIMARY_OWNER", "ESCORT", "OVERSEAS_ADVISOR")),
+):
     """Extract abnormal lab indicators from OCR report text with patient-friendly explanation."""
     text = req.raw_report_text
     indicators = []

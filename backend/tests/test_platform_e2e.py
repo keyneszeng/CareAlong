@@ -12,7 +12,6 @@ Covers all 5 delivery phases and critical security/compliance invariants:
 - ISO9001 append-only hash-chained audit log immutability
 """
 import os
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -20,8 +19,9 @@ import unittest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import DatabaseError
 
-from app.core.database import get_conn, init_db, set_database_path
+from app.core.database import dispose_engine, get_conn, init_db, set_database_path
 from app.main import app
 
 
@@ -36,6 +36,7 @@ class TestMedicalEscortPlatformE2E(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        dispose_engine()
         cls.tmp_dir.cleanup()
 
     def _login(self, username: str) -> dict:
@@ -75,10 +76,10 @@ class TestMedicalEscortPlatformE2E(unittest.TestCase):
         self.assertTrue(data["entitlement_redeemed"])
 
         # Verify raw DB stores ciphertext (not plaintext) in separated PII/PHI tables
-        with get_conn() as conn:
-            case = conn.execute("SELECT patient_id FROM service_cases WHERE id = ?", (data["case_id"],)).fetchone()
-            pii = conn.execute("SELECT * FROM patient_pii WHERE patient_id = ?", (case["patient_id"],)).fetchone()
-            phi = conn.execute("SELECT * FROM patient_phi WHERE patient_id = ?", (case["patient_id"],)).fetchone()
+        with get_conn(system=True) as conn:
+            case = conn.execute("SELECT patient_id FROM service_cases WHERE id = :cid", {"cid": data["case_id"]}).fetchone()
+            pii = conn.execute("SELECT * FROM patient_pii WHERE patient_id = :pid", {"pid": case["patient_id"]}).fetchone()
+            phi = conn.execute("SELECT * FROM patient_phi WHERE patient_id = :pid", {"pid": case["patient_id"]}).fetchone()
             self.assertNotIn("王老先生", pii["full_name_enc"])
             self.assertNotIn("13900009999", pii["phone_enc"])
             self.assertNotIn("头孢过敏", phi["allergy_enc"])
@@ -224,9 +225,10 @@ class TestMedicalEscortPlatformE2E(unittest.TestCase):
         self.assertEqual(converted.status_code, 200, converted.text)
         self.assertTrue(converted.json()["domestic_case_id"].startswith("case_cb_"))
 
-        # AI voice summary & OCR
+        # AI voice summary & OCR (authenticated)
         vs = self.client.post(
             "/api/crossborder/ai/voice-summary",
+            headers=adv_headers,
             json={"transcript": "医生要求每日口服二甲双胍500mg，30天后复查糖化血红蛋白。"},
         )
         self.assertEqual(vs.status_code, 200)
@@ -234,6 +236,7 @@ class TestMedicalEscortPlatformE2E(unittest.TestCase):
 
         ocr = self.client.post(
             "/api/crossborder/ai/ocr-report",
+            headers=adv_headers,
             json={"raw_report_text": "检验结果：空腹血糖 7.2 mmol/L，LDL-C 3.8 mmol/L，收缩压 132 mmHg"},
         )
         self.assertEqual(ocr.status_code, 200)
@@ -247,10 +250,10 @@ class TestMedicalEscortPlatformE2E(unittest.TestCase):
         self.assertGreaterEqual(audit_resp.json()["chain_integrity"]["total_entries"], 5)
 
         # Direct DB attempt to UPDATE or DELETE audit_logs MUST fail via trigger
-        with get_conn() as conn:
-            with self.assertRaises(sqlite3.IntegrityError):
+        with get_conn(system=True) as conn:
+            with self.assertRaises(DatabaseError):
                 conn.execute("UPDATE audit_logs SET action = 'TAMPERED' WHERE seq_id = 1")
-            with self.assertRaises(sqlite3.IntegrityError):
+            with self.assertRaises(DatabaseError):
                 conn.execute("DELETE FROM audit_logs WHERE seq_id = 1")
 
 

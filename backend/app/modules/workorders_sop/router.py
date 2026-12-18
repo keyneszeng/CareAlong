@@ -2,7 +2,6 @@
 import math
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -23,6 +22,15 @@ from app.core.security import (
 router = APIRouter(prefix="/api/workorders", tags=["WorkOrders, SOP & ISO9001"])
 
 SOP_ORDER = ["ARRIVED", "REGISTERED", "WAITING", "IN_CONSULT", "EXAM", "COMPLETED"]
+SOP_NEXT_ALLOWED = {
+    None: {"ARRIVED"},
+    "ARRIVED": {"REGISTERED"},
+    "REGISTERED": {"WAITING"},
+    "WAITING": {"IN_CONSULT"},
+    "IN_CONSULT": {"EXAM", "COMPLETED"},
+    "EXAM": {"COMPLETED"},
+    "COMPLETED": set(),
+}
 
 
 def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -59,55 +67,47 @@ class CloseWorkOrderRequest(BaseModel):
 
 @router.get("")
 def list_work_orders(user: CurrentUser = Depends(get_current_user)):
-    """Tenant-scoped WorkOrder listing (supports HQ, Primary_Owner, Partner, and Escort)."""
-    if user.role == "B2B_HR":
-        raise HTTPException(status_code=403, detail="B端门户无权查看陪诊执行工单明细")
+    """Tenant- and role-scoped WorkOrder listing (strictly isolates patients, escorts, partners, and blocks B2B_HR)."""
+    if user.role in ("B2B_HR", "HOSPITAL_ADMIN"):
+        raise HTTPException(status_code=403, detail="B端/院方门户无权查看陪诊执行工单明细")
 
-    with get_conn() as conn:
+    base_select = """
+        SELECT wo.*, sc.department, sc.service_type, sc.primary_owner_id,
+               h.name AS hospital_name, h.city AS hospital_city, h.latitude AS hosp_lat, h.longitude AS hosp_lng,
+               u.display_name AS escort_name
+        FROM work_orders wo
+        JOIN service_cases sc ON wo.case_id = sc.id
+        JOIN hospitals h ON wo.hospital_id = h.id
+        LEFT JOIN users u ON wo.local_executor_id = u.id
+    """
+
+    with get_conn(user=user) as conn:
         if user.is_hq:
-            rows = conn.execute(
-                """
-                SELECT wo.*, sc.department, sc.service_type, sc.primary_owner_id,
-                       h.name AS hospital_name, h.city AS hospital_city, h.latitude AS hosp_lat, h.longitude AS hosp_lng,
-                       u.display_name AS escort_name
-                FROM work_orders wo
-                JOIN service_cases sc ON wo.case_id = sc.id
-                JOIN hospitals h ON wo.hospital_id = h.id
-                LEFT JOIN users u ON wo.local_executor_id = u.id
-                ORDER BY wo.created_at DESC
-                """
-            ).fetchall()
+            rows = conn.execute(f"{base_select} ORDER BY wo.created_at DESC").fetchall()
         elif user.role == "ESCORT":
             rows = conn.execute(
-                """
-                SELECT wo.*, sc.department, sc.service_type, sc.primary_owner_id,
-                       h.name AS hospital_name, h.city AS hospital_city, h.latitude AS hosp_lat, h.longitude AS hosp_lng,
-                       u.display_name AS escort_name
-                FROM work_orders wo
-                JOIN service_cases sc ON wo.case_id = sc.id
-                JOIN hospitals h ON wo.hospital_id = h.id
-                LEFT JOIN users u ON wo.local_executor_id = u.id
-                WHERE wo.local_executor_id = ?
-                ORDER BY wo.created_at DESC
-                """,
-                (user.user_id,),
+                f"{base_select} WHERE wo.local_executor_id = :uid ORDER BY wo.created_at DESC",
+                {"uid": user.user_id},
             ).fetchall()
-        else:
+            for r in rows:
+                if not r["phi_access_active"] or r["status"] not in ("ACCEPTED", "IN_PROGRESS"):
+                    r["virtual_phone"] = None
+        elif user.role in ("PATIENT", "OVERSEAS_ADVISOR"):
             rows = conn.execute(
-                """
-                SELECT wo.*, sc.department, sc.service_type, sc.primary_owner_id,
-                       h.name AS hospital_name, h.city AS hospital_city, h.latitude AS hosp_lat, h.longitude AS hosp_lng,
-                       u.display_name AS escort_name
-                FROM work_orders wo
-                JOIN service_cases sc ON wo.case_id = sc.id
-                JOIN hospitals h ON wo.hospital_id = h.id
-                LEFT JOIN users u ON wo.local_executor_id = u.id
-                WHERE wo.owner_tenant_id = ? OR wo.executor_tenant_id = ?
-                ORDER BY wo.created_at DESC
-                """,
-                (user.tenant_id, user.tenant_id),
+                f"{base_select} WHERE sc.orderer_user_id = :uid ORDER BY wo.created_at DESC",
+                {"uid": user.user_id},
             ).fetchall()
-        return {"items": [dict(r) for r in rows]}
+        elif user.role == "PRIMARY_OWNER":
+            rows = conn.execute(
+                f"{base_select} WHERE sc.primary_owner_id = :uid OR wo.owner_tenant_id = :tid OR wo.executor_tenant_id = :tid ORDER BY wo.created_at DESC",
+                {"uid": user.user_id, "tid": user.tenant_id},
+            ).fetchall()
+        else:  # PARTNER_ADMIN
+            rows = conn.execute(
+                f"{base_select} WHERE wo.owner_tenant_id = :tid OR wo.executor_tenant_id = :tid ORDER BY wo.created_at DESC",
+                {"tid": user.tenant_id},
+            ).fetchall()
+        return {"items": rows}
 
 
 @router.post("/{work_order_id}/dispatch")
@@ -117,24 +117,31 @@ def dispatch_work_order(
     user: CurrentUser = Depends(require_roles("HQ_ADMIN", "PRIMARY_OWNER", "PARTNER_ADMIN")),
 ):
     """Assign an LMS-certified Local_Executor, activate privacy virtual phone and dynamic ABAC PHI window."""
-    with get_conn() as conn:
-        wo = conn.execute("SELECT * FROM work_orders WHERE id = ?", (work_order_id,)).fetchone()
+    with get_conn(user=user) as conn:
+        wo = conn.execute("SELECT * FROM work_orders WHERE id = :wid", {"wid": work_order_id}).fetchone()
         if not wo:
             raise HTTPException(status_code=404, detail="工单不存在")
         enforce_tenant_access(user, [wo["owner_tenant_id"], wo["executor_tenant_id"]])
 
-        escort = conn.execute("SELECT * FROM users WHERE id = ? AND role = 'ESCORT'", (req.escort_user_id,)).fetchone()
+        if wo["status"] != "PENDING_DISPATCH":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"状态机拦截：当前工单状态为 {wo['status']}，仅 PENDING_DISPATCH 待派单工单允许派发",
+            )
+
+        escort = conn.execute(
+            "SELECT * FROM users WHERE id = :eid AND role = 'ESCORT'",
+            {"eid": req.escort_user_id},
+        ).fetchone()
         if not escort:
             raise HTTPException(status_code=404, detail="指定陪诊师不存在")
 
-        # Multi-tenant escort ownership check: partner/city can only dispatch escorts in executor_tenant_id
         if not user.is_hq and escort["tenant_id"] != wo["executor_tenant_id"]:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="多租户安全隔离拦截：禁止跨租户指派非本执行城市归属的陪诊师",
             )
 
-        # Hard LMS Certification Gate
         if not escort["lms_certified"]:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -145,12 +152,15 @@ def dispatch_work_order(
         conn.execute(
             """
             UPDATE work_orders
-            SET local_executor_id = ?, status = 'IN_PROGRESS', virtual_phone = ?, phi_access_active = 1
-            WHERE id = ?
+            SET local_executor_id = :eid, status = 'IN_PROGRESS', virtual_phone = :vphone, phi_access_active = :phi_active
+            WHERE id = :wid
             """,
-            (escort["id"], vphone, work_order_id),
+            {"eid": escort["id"], "vphone": vphone, "phi_active": True, "wid": work_order_id},
         )
-        conn.execute("UPDATE service_cases SET status = 'IN_SERVICE' WHERE id = ?", (wo["case_id"],))
+        conn.execute(
+            "UPDATE service_cases SET status = 'IN_SERVICE' WHERE id = :cid",
+            {"cid": wo["case_id"]},
+        )
 
         record_audit_event(
             conn,
@@ -172,10 +182,13 @@ def dispatch_work_order(
 
 
 @router.get("/{work_order_id}/patient-brief")
-def escort_patient_brief(work_order_id: str, user: CurrentUser = Depends(require_roles("ESCORT", "PRIMARY_OWNER", "PARTNER_ADMIN", "HQ_ADMIN"))):
+def escort_patient_brief(
+    work_order_id: str,
+    user: CurrentUser = Depends(require_roles("ESCORT", "PRIMARY_OWNER", "PARTNER_ADMIN", "HQ_ADMIN")),
+):
     """Dynamic ABAC endpoint: Escort can only inspect desensitized PHI & virtual phone while work order is active."""
-    with get_conn() as conn:
-        wo = conn.execute("SELECT * FROM work_orders WHERE id = ?", (work_order_id,)).fetchone()
+    with get_conn(user=user) as conn:
+        wo = conn.execute("SELECT * FROM work_orders WHERE id = :wid", {"wid": work_order_id}).fetchone()
         if not wo:
             raise HTTPException(status_code=404, detail="工单不存在")
         enforce_tenant_access(user, [wo["owner_tenant_id"], wo["executor_tenant_id"]])
@@ -189,9 +202,9 @@ def escort_patient_brief(work_order_id: str, user: CurrentUser = Depends(require
                     detail="动态 ABAC 防飞单拦截：工单已结案或未激活，患者脱敏病史与虚拟号查看权已自动回收",
                 )
 
-        case = conn.execute("SELECT * FROM service_cases WHERE id = ?", (wo["case_id"],)).fetchone()
-        pii = conn.execute("SELECT * FROM patient_pii WHERE patient_id = ?", (case["patient_id"],)).fetchone()
-        phi = conn.execute("SELECT * FROM patient_phi WHERE patient_id = ?", (case["patient_id"],)).fetchone()
+        case = conn.execute("SELECT * FROM service_cases WHERE id = :cid", {"cid": wo["case_id"]}).fetchone()
+        pii = conn.execute("SELECT * FROM patient_pii WHERE patient_id = :pid", {"pid": case["patient_id"]}).fetchone()
+        phi = conn.execute("SELECT * FROM patient_phi WHERE patient_id = :pid", {"pid": case["patient_id"]}).fetchone()
 
         full_name = decrypt_field(pii["full_name_enc"])
         masked_name = f"{full_name[0]}**" if full_name else "**"
@@ -213,20 +226,25 @@ def submit_lbs_checkin(
     req: CheckinRequest,
     user: CurrentUser = Depends(require_roles("ESCORT", "PRIMARY_OWNER", "HQ_ADMIN")),
 ):
-    """ISO9001 anti-cheat LBS geofence check-in (Haversine <= geofence_m) + chronological node check."""
+    """ISO9001 anti-cheat LBS geofence check-in (Haversine <= geofence_m) + strict SOP state-machine transitions."""
     if req.node_code not in SOP_ORDER:
         raise HTTPException(status_code=400, detail=f"无效 SOP 节点，允许值: {SOP_ORDER}")
 
-    with get_conn() as conn:
-        wo = conn.execute("SELECT * FROM work_orders WHERE id = ?", (work_order_id,)).fetchone()
+    with get_conn(user=user) as conn:
+        wo = conn.execute("SELECT * FROM work_orders WHERE id = :wid", {"wid": work_order_id}).fetchone()
         if not wo:
             raise HTTPException(status_code=404, detail="工单不存在")
+        enforce_tenant_access(user, [wo["owner_tenant_id"], wo["executor_tenant_id"]])
+
         if user.role == "ESCORT" and wo["local_executor_id"] != user.user_id:
             raise HTTPException(status_code=403, detail="无权为他人执行工单打卡")
-        if wo["status"] == "COMPLETED":
-            raise HTTPException(status_code=409, detail="工单已结案，禁止补录打卡")
+        if wo["status"] not in ("ACCEPTED", "IN_PROGRESS"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"状态机拦截：当前工单状态为 {wo['status']}，仅履约中工单允许打卡",
+            )
 
-        hosp = conn.execute("SELECT * FROM hospitals WHERE id = ?", (wo["hospital_id"],)).fetchone()
+        hosp = conn.execute("SELECT * FROM hospitals WHERE id = :hid", {"hid": wo["hospital_id"]}).fetchone()
         distance = haversine_meters(req.latitude, req.longitude, hosp["latitude"], hosp["longitude"])
         max_dist = min(float(hosp["geofence_m"]), settings.geofence_max_meters)
         if distance > max_dist:
@@ -235,25 +253,40 @@ def submit_lbs_checkin(
                 detail=f"LBS 电子围栏防作弊拦截：当前定位距 {hosp['name']} {distance:.1f} 米，超出允许围栏 {max_dist:.0f} 米",
             )
 
-        # Verify chronological SOP sequence
         prev_rows = conn.execute(
-            "SELECT node_code FROM sop_checkins WHERE work_order_id = ? ORDER BY checked_at ASC",
-            (work_order_id,),
+            "SELECT node_code FROM sop_checkins WHERE work_order_id = :wid ORDER BY checked_at ASC",
+            {"wid": work_order_id},
         ).fetchall()
-        if prev_rows:
-            last_idx = SOP_ORDER.index(prev_rows[-1]["node_code"])
-            curr_idx = SOP_ORDER.index(req.node_code)
-            if curr_idx < last_idx:
-                raise HTTPException(status_code=400, detail="SOP 节点顺序校验失败：禁止逆序打卡")
+        existing_nodes = [r["node_code"] for r in prev_rows]
+        if req.node_code in existing_nodes:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"SOP 节点 {req.node_code} 已打卡，禁止重复提交")
+
+        last_node = existing_nodes[-1] if existing_nodes else None
+        allowed_next = SOP_NEXT_ALLOWED.get(last_node, set())
+        if req.node_code not in allowed_next:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"SOP 状态机校验失败：禁止越级或逆序打卡，当前允许下一节点为 {sorted(allowed_next)}",
+            )
 
         chk_id = f"chk_{secrets.token_hex(4)}"
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
         conn.execute(
             """
             INSERT INTO sop_checkins (id, work_order_id, node_code, latitude, longitude, distance_m, verified, note, checked_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (:id, :work_order_id, :node_code, :latitude, :longitude, :distance_m, :verified, :note, :checked_at)
             """,
-            (chk_id, work_order_id, req.node_code, req.latitude, req.longitude, round(distance, 1), 1, req.note, now),
+            {
+                "id": chk_id,
+                "work_order_id": work_order_id,
+                "node_code": req.node_code,
+                "latitude": req.latitude,
+                "longitude": req.longitude,
+                "distance_m": round(distance, 1),
+                "verified": True,
+                "note": req.note,
+                "checked_at": now,
+            },
         )
 
         record_audit_event(
@@ -276,53 +309,55 @@ def submit_consultation_note(
     user: CurrentUser = Depends(require_roles("ESCORT", "PRIMARY_OWNER", "HQ_ADMIN")),
 ):
     """Record structured consultation notes (encrypted) and auto-generate a Primary_Owner follow-up task."""
-    with get_conn() as conn:
-        wo = conn.execute("SELECT * FROM work_orders WHERE id = ?", (work_order_id,)).fetchone()
+    with get_conn(user=user) as conn:
+        wo = conn.execute("SELECT * FROM work_orders WHERE id = :wid", {"wid": work_order_id}).fetchone()
         if not wo:
             raise HTTPException(status_code=404, detail="工单不存在")
         enforce_tenant_access(user, [wo["owner_tenant_id"], wo["executor_tenant_id"]])
         if user.role == "ESCORT" and wo["local_executor_id"] != user.user_id:
             raise HTTPException(status_code=403, detail="越权拦截：仅本工单指派陪诊师可填写诊中纪要")
-        case = conn.execute("SELECT * FROM service_cases WHERE id = ?", (wo["case_id"],)).fetchone()
+        case = conn.execute("SELECT * FROM service_cases WHERE id = :cid", {"cid": wo["case_id"]}).fetchone()
 
         now = datetime.now(timezone.utc)
+        now_iso = now.strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
         note_id = f"note_{secrets.token_hex(4)}"
         conn.execute(
             """
-            INSERT INTO consultation_notes (id, case_id, work_order_id, chief_complaint, doctor_advice_enc, medication_plan_enc, next_visit_days, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO consultation_notes
+                (id, case_id, work_order_id, chief_complaint, doctor_advice_enc, medication_plan_enc, next_visit_days, created_by, created_at)
+            VALUES
+                (:id, :case_id, :work_order_id, :chief_complaint, :doctor_advice_enc, :medication_plan_enc, :next_visit_days, :created_by, :created_at)
             """,
-            (
-                note_id,
-                case["id"],
-                work_order_id,
-                req.chief_complaint,
-                encrypt_field(req.doctor_advice),
-                encrypt_field(req.medication_plan),
-                req.next_visit_days,
-                user.user_id,
-                now.isoformat(),
-            ),
+            {
+                "id": note_id,
+                "case_id": case["id"],
+                "work_order_id": work_order_id,
+                "chief_complaint": req.chief_complaint,
+                "doctor_advice_enc": encrypt_field(req.doctor_advice),
+                "medication_plan_enc": encrypt_field(req.medication_plan),
+                "next_visit_days": req.next_visit_days,
+                "created_by": user.user_id,
+                "created_at": now_iso,
+            },
         )
 
-        # Auto-generate follow-up task permanently owned by Primary_Owner
         fu_id = f"fu_{secrets.token_hex(4)}"
         due_date = (now + timedelta(days=req.next_visit_days)).date().isoformat()
         conn.execute(
             """
             INSERT INTO followup_tasks (id, case_id, primary_owner_id, due_date, channel, status, reminder_note, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (:id, :case_id, :primary_owner_id, :due_date, :channel, :status, :reminder_note, :created_at)
             """,
-            (
-                fu_id,
-                case["id"],
-                case["primary_owner_id"],
-                due_date,
-                "MINI_PROGRAM",
-                "PENDING",
-                f"诊后 {req.next_visit_days} 天专病复诊与用药依从性随访（主诉：{req.chief_complaint}）",
-                now.isoformat(),
-            ),
+            {
+                "id": fu_id,
+                "case_id": case["id"],
+                "primary_owner_id": case["primary_owner_id"],
+                "due_date": due_date,
+                "channel": "MINI_PROGRAM",
+                "status": "PENDING",
+                "reminder_note": f"诊后 {req.next_visit_days} 天专病复诊与用药依从性随访（主诉：{req.chief_complaint}）",
+                "created_at": now_iso,
+            },
         )
 
         record_audit_event(
@@ -344,9 +379,9 @@ def close_work_order(
     req: CloseWorkOrderRequest,
     user: CurrentUser = Depends(require_roles("ESCORT", "PRIMARY_OWNER", "PARTNER_ADMIN", "HQ_ADMIN")),
 ):
-    """Close work order: immediately revoke ABAC PHI/virtual-phone access & create T+3 locked 3-way settlement ledger."""
-    with get_conn() as conn:
-        wo = conn.execute("SELECT * FROM work_orders WHERE id = ?", (work_order_id,)).fetchone()
+    """Close work order: verify ARRIVED checkin, immediately revoke ABAC PHI/virtual-phone access & create T+3 locked 3-way settlement ledger."""
+    with get_conn(user=user) as conn:
+        wo = conn.execute("SELECT * FROM work_orders WHERE id = :wid", {"wid": work_order_id}).fetchone()
         if not wo:
             raise HTTPException(status_code=404, detail="工单不存在")
         enforce_tenant_access(user, [wo["owner_tenant_id"], wo["executor_tenant_id"]])
@@ -356,31 +391,58 @@ def close_work_order(
             raise HTTPException(status_code=409, detail="工单已结案")
         if wo["status"] not in ("ACCEPTED", "IN_PROGRESS"):
             raise HTTPException(status_code=409, detail=f"状态机拦截：当前工单状态为 {wo['status']}，仅履约中工单允许结案并生成清分台账")
+        if not wo["local_executor_id"]:
+            raise HTTPException(status_code=409, detail="状态机拦截：未指派持证陪诊师的工单禁止结案")
+
+        arrived_cnt = conn.scalar(
+            "SELECT COUNT(*) FROM sop_checkins WHERE work_order_id = :wid AND node_code = 'ARRIVED'",
+            {"wid": work_order_id},
+        )
+        if not arrived_cnt:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="状态机拦截：尚未完成院内抵达(ARRIVED)打卡，禁止直接结案",
+            )
 
         now = datetime.now(timezone.utc)
-        unlock_at = (now + timedelta(days=settings.settlement_lock_days)).isoformat()
+        now_iso = now.strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+        unlock_at = (now + timedelta(days=settings.settlement_lock_days)).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
 
-        # Revoke ABAC window & clear virtual phone immediately (防飞单)
         conn.execute(
             """
             UPDATE work_orders
-            SET status = 'COMPLETED', phi_access_active = 0, virtual_phone = NULL, wait_minutes = ?, closed_at = ?
-            WHERE id = ?
+            SET status = 'COMPLETED', phi_access_active = :phi_active, virtual_phone = NULL, wait_minutes = :wait_minutes, closed_at = :closed_at
+            WHERE id = :wid
             """,
-            (req.wait_minutes, now.isoformat(), work_order_id),
+            {"phi_active": False, "wait_minutes": req.wait_minutes, "closed_at": now_iso, "wid": work_order_id},
         )
-        conn.execute("UPDATE service_cases SET status = 'FOLLOWUP_ACTIVE', updated_at = ? WHERE id = ?", (now.isoformat(), wo["case_id"]))
+        conn.execute(
+            "UPDATE service_cases SET status = 'FOLLOWUP_ACTIVE', updated_at = :updated_at WHERE id = :cid",
+            {"updated_at": now_iso, "cid": wo["case_id"]},
+        )
 
-        # Create T+3 locked 3-way settlement ledger entry (HQ / Partner / Escort ratios)
         ledger_id = f"led_{secrets.token_hex(4)}"
         escort_id = wo["local_executor_id"] or user.user_id
         conn.execute(
             """
             INSERT INTO settlement_ledger
                 (id, work_order_id, partner_tenant_id, escort_user_id, service_units, hq_ratio, partner_ratio, escort_ratio, status, unlock_at, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES
+                (:id, :work_order_id, :partner_tenant_id, :escort_user_id, :service_units, :hq_ratio, :partner_ratio, :escort_ratio, :status, :unlock_at, :created_at)
             """,
-            (ledger_id, work_order_id, wo["executor_tenant_id"], escort_id, req.service_units, 0.25, 0.25, 0.50, "LOCKED_T_PLUS_3", unlock_at, now.isoformat()),
+            {
+                "id": ledger_id,
+                "work_order_id": work_order_id,
+                "partner_tenant_id": wo["executor_tenant_id"],
+                "escort_user_id": escort_id,
+                "service_units": req.service_units,
+                "hq_ratio": 0.25,
+                "partner_ratio": 0.25,
+                "escort_ratio": 0.50,
+                "status": "LOCKED_T_PLUS_3",
+                "unlock_at": unlock_at,
+                "created_at": now_iso,
+            },
         )
 
         record_audit_event(
@@ -409,13 +471,16 @@ def get_iso9001_audit_logs(
     user: CurrentUser = Depends(require_roles("HQ_ADMIN", "PRIMARY_OWNER", "PARTNER_ADMIN")),
 ):
     """Export ISO9001 immutable audit ledger with live cryptographic chain verification."""
-    with get_conn() as conn:
+    with get_conn(user=user) as conn:
         integrity = verify_audit_chain(conn)
         if user.is_hq:
-            rows = conn.execute("SELECT * FROM audit_logs ORDER BY seq_id DESC LIMIT ?", (limit,)).fetchall()
+            rows = conn.execute(
+                "SELECT * FROM audit_logs ORDER BY seq_id DESC LIMIT :lim",
+                {"lim": limit},
+            ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM audit_logs WHERE tenant_id = ? ORDER BY seq_id DESC LIMIT ?",
-                (user.tenant_id, limit),
+                "SELECT * FROM audit_logs WHERE tenant_id = :tid ORDER BY seq_id DESC LIMIT :lim",
+                {"tid": user.tenant_id, "lim": limit},
             ).fetchall()
-        return {"chain_integrity": integrity, "items": [dict(r) for r in rows]}
+        return {"chain_integrity": integrity, "items": rows}

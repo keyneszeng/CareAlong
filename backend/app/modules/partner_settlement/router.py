@@ -29,29 +29,41 @@ def create_cross_city_referral(
     user: CurrentUser = Depends(require_roles("HQ_ADMIN", "PRIMARY_OWNER")),
 ):
     """Dual-Owner Cross-City Referral: dispatch child WorkOrder to target city partner WITHOUT transferring ServiceCase.primary_owner_id."""
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
     wo_id = f"wo_ref_{secrets.token_hex(4)}"
 
-    with get_conn() as conn:
-        case = conn.execute("SELECT * FROM service_cases WHERE id = ?", (req.case_id,)).fetchone()
+    with get_conn(user=user) as conn:
+        case = conn.execute("SELECT * FROM service_cases WHERE id = :cid", {"cid": req.case_id}).fetchone()
         if not case:
             raise HTTPException(status_code=404, detail="原服务个案不存在")
         enforce_tenant_access(user, [case["tenant_id"]])
 
-        target_tenant = conn.execute("SELECT * FROM tenants WHERE id = ?", (req.target_partner_tenant_id,)).fetchone()
+        target_tenant = conn.execute("SELECT * FROM tenants WHERE id = :tid", {"tid": req.target_partner_tenant_id}).fetchone()
         if not target_tenant:
             raise HTTPException(status_code=404, detail="目标城市合伙人租户不存在")
 
-        hosp = conn.execute("SELECT * FROM hospitals WHERE id = ?", (req.target_hospital_id,)).fetchone()
+        hosp = conn.execute("SELECT * FROM hospitals WHERE id = :hid", {"hid": req.target_hospital_id}).fetchone()
         if not hosp:
             raise HTTPException(status_code=404, detail="目标转诊医院不存在")
 
         conn.execute(
             """
-            INSERT INTO work_orders (id, case_id, owner_tenant_id, executor_tenant_id, hospital_id, scheduled_at, status, phi_access_active, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO work_orders
+                (id, case_id, owner_tenant_id, executor_tenant_id, hospital_id, scheduled_at, status, phi_access_active, created_at)
+            VALUES
+                (:id, :case_id, :owner_tenant_id, :executor_tenant_id, :hospital_id, :scheduled_at, :status, :phi_access_active, :created_at)
             """,
-            (wo_id, case["id"], case["tenant_id"], req.target_partner_tenant_id, req.target_hospital_id, req.scheduled_at, "PENDING_DISPATCH", 0, now),
+            {
+                "id": wo_id,
+                "case_id": case["id"],
+                "owner_tenant_id": case["tenant_id"],
+                "executor_tenant_id": req.target_partner_tenant_id,
+                "hospital_id": req.target_hospital_id,
+                "scheduled_at": req.scheduled_at,
+                "status": "PENDING_DISPATCH",
+                "phi_access_active": False,
+                "created_at": now,
+            },
         )
 
         record_audit_event(
@@ -81,17 +93,17 @@ def create_cross_city_referral(
 
 @router.get("/escorts")
 def list_partner_escorts(user: CurrentUser = Depends(require_roles("HQ_ADMIN", "PARTNER_ADMIN", "PRIMARY_OWNER"))):
-    with get_conn() as conn:
+    with get_conn(user=user) as conn:
         if user.is_hq:
             rows = conn.execute(
                 "SELECT id, username, display_name, tenant_id, city, lms_certified, lms_cert_no FROM users WHERE role = 'ESCORT'"
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT id, username, display_name, tenant_id, city, lms_certified, lms_cert_no FROM users WHERE role = 'ESCORT' AND tenant_id = ?",
-                (user.tenant_id,),
+                "SELECT id, username, display_name, tenant_id, city, lms_certified, lms_cert_no FROM users WHERE role = 'ESCORT' AND tenant_id = :tid",
+                {"tid": user.tenant_id},
             ).fetchall()
-        return {"items": [dict(r) for r in rows]}
+        return {"items": rows}
 
 
 @router.post("/escorts/{escort_id}/certify")
@@ -100,13 +112,19 @@ def certify_escort(
     req: CertifyEscortRequest,
     user: CurrentUser = Depends(require_roles("HQ_ADMIN", "PARTNER_ADMIN")),
 ):
-    with get_conn() as conn:
-        escort = conn.execute("SELECT * FROM users WHERE id = ? AND role = 'ESCORT'", (escort_id,)).fetchone()
+    with get_conn(user=user) as conn:
+        escort = conn.execute(
+            "SELECT * FROM users WHERE id = :eid AND role = 'ESCORT'",
+            {"eid": escort_id},
+        ).fetchone()
         if not escort:
             raise HTTPException(status_code=404, detail="陪诊师不存在")
         enforce_tenant_access(user, [escort["tenant_id"]])
 
-        conn.execute("UPDATE users SET lms_certified = 1, lms_cert_no = ? WHERE id = ?", (req.lms_cert_no, escort_id))
+        conn.execute(
+            "UPDATE users SET lms_certified = :cert, lms_cert_no = :cert_no WHERE id = :eid",
+            {"cert": True, "cert_no": req.lms_cert_no, "eid": escort_id},
+        )
         record_audit_event(
             conn,
             tenant_id=user.tenant_id,
@@ -123,7 +141,7 @@ def certify_escort(
 @router.get("/settlements")
 def list_settlement_ledger(user: CurrentUser = Depends(require_roles("HQ_ADMIN", "PARTNER_ADMIN"))):
     """Tenant-isolated T+3 3-way settlement ledger (HQ / Partner / Escort ratios, zero monetary exposure)."""
-    with get_conn() as conn:
+    with get_conn(user=user) as conn:
         if user.is_hq:
             rows = conn.execute(
                 """
@@ -141,9 +159,9 @@ def list_settlement_ledger(user: CurrentUser = Depends(require_roles("HQ_ADMIN",
                 FROM settlement_ledger s
                 JOIN tenants t ON s.partner_tenant_id = t.id
                 JOIN users u ON s.escort_user_id = u.id
-                WHERE s.partner_tenant_id = ?
+                WHERE s.partner_tenant_id = :tid
                 ORDER BY s.created_at DESC
                 """,
-                (user.tenant_id,),
+                {"tid": user.tenant_id},
             ).fetchall()
-        return {"items": [dict(r) for r in rows]}
+        return {"items": rows}

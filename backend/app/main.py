@@ -21,6 +21,7 @@ from app.modules.workorders_sop.router import router as workorders_router
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings.validate_production_security()
     init_db(seed=True)
     yield
 
@@ -32,10 +33,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+cors_origins = settings.cors_origins_list
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=cors_origins,
+    allow_credentials=("*" not in cors_origins),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -55,21 +57,57 @@ def health_check():
 
 @app.get("/api/dashboard/overview")
 def hq_dashboard_overview(user: CurrentUser = Depends(require_roles("HQ_ADMIN", "PRIMARY_OWNER", "PARTNER_ADMIN"))):
-    with get_conn() as conn:
-        cases_cnt = conn.execute("SELECT COUNT(*) AS c FROM service_cases").fetchone()["c"]
-        wo_cnt = conn.execute("SELECT COUNT(*) AS c FROM work_orders").fetchone()["c"]
-        followup_cnt = conn.execute("SELECT COUNT(*) AS c FROM followup_tasks").fetchone()["c"]
-        leads_cnt = conn.execute("SELECT COUNT(*) AS c FROM overseas_leads").fetchone()["c"]
-        avg_wait = conn.execute("SELECT ROUND(AVG(wait_minutes), 1) AS w FROM work_orders WHERE wait_minutes IS NOT NULL").fetchone()["w"]
+    with get_conn(user=user) as conn:
         chain = verify_audit_chain(conn)
+        if user.is_hq:
+            cases_cnt = conn.scalar("SELECT COUNT(*) FROM service_cases")
+            wo_cnt = conn.scalar("SELECT COUNT(*) FROM work_orders")
+            followup_cnt = conn.scalar("SELECT COUNT(*) FROM followup_tasks")
+            leads_cnt = conn.scalar("SELECT COUNT(*) FROM overseas_leads")
+            avg_wait = conn.scalar("SELECT AVG(wait_minutes) FROM work_orders WHERE wait_minutes IS NOT NULL")
+            audit_cnt = chain["total_entries"]
+            scope = "GLOBAL"
+        else:
+            cases_cnt = conn.scalar(
+                "SELECT COUNT(*) FROM service_cases WHERE tenant_id = :tid",
+                {"tid": user.tenant_id},
+            )
+            wo_cnt = conn.scalar(
+                "SELECT COUNT(*) FROM work_orders WHERE owner_tenant_id = :tid OR executor_tenant_id = :tid",
+                {"tid": user.tenant_id},
+            )
+            followup_cnt = conn.scalar(
+                """
+                SELECT COUNT(*) FROM followup_tasks ft
+                JOIN service_cases sc ON ft.case_id = sc.id
+                WHERE sc.tenant_id = :tid OR ft.primary_owner_id = :uid
+                """,
+                {"tid": user.tenant_id, "uid": user.user_id},
+            )
+            leads_cnt = 0
+            avg_wait = conn.scalar(
+                """
+                SELECT AVG(wait_minutes) FROM work_orders
+                WHERE wait_minutes IS NOT NULL AND (owner_tenant_id = :tid OR executor_tenant_id = :tid)
+                """,
+                {"tid": user.tenant_id},
+            )
+            audit_cnt = conn.scalar(
+                "SELECT COUNT(*) FROM audit_logs WHERE tenant_id = :tid",
+                {"tid": user.tenant_id},
+            )
+            scope = "TENANT"
+
         return {
-            "total_cases": cases_cnt,
-            "total_work_orders": wo_cnt,
-            "active_followups": followup_cnt,
-            "overseas_leads": leads_cnt,
-            "avg_wait_minutes": avg_wait or 20.0,
+            "scope": scope,
+            "tenant_id": user.tenant_id,
+            "total_cases": int(cases_cnt or 0),
+            "total_work_orders": int(wo_cnt or 0),
+            "active_followups": int(followup_cnt or 0),
+            "overseas_leads": int(leads_cnt or 0),
+            "avg_wait_minutes": round(float(avg_wait), 1) if avg_wait is not None else 20.0,
             "audit_chain_valid": chain["valid"],
-            "audit_entries": chain["total_entries"],
+            "audit_entries": int(audit_cnt or 0),
         }
 
 

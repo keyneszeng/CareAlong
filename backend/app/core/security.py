@@ -7,7 +7,8 @@ import os
 import secrets
 import time
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from datetime import date, datetime, timezone
+from typing import Iterable, Optional, Union
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import Depends, Header, HTTPException, status
@@ -107,13 +108,17 @@ def decode_access_token(token: str) -> dict:
         if len(parts) != 3:
             raise ValueError("Malformed token")
         h_b64, p_b64, s_b64 = parts
+        header = json.loads(_b64url_decode(h_b64).decode("utf-8"))
+        if not isinstance(header, dict) or header.get("alg") != "HS256" or header.get("typ") != "JWT":
+            raise ValueError("Unsupported token header")
         signing_input = f"{h_b64}.{p_b64}".encode("ascii")
         expected_sig = hmac.new(settings.jwt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
         actual_sig = _b64url_decode(s_b64)
         if not hmac.compare_digest(expected_sig, actual_sig):
             raise ValueError("Invalid signature")
         payload = json.loads(_b64url_decode(p_b64).decode("utf-8"))
-        if payload.get("exp", 0) < int(time.time()):
+        exp = payload.get("exp")
+        if not isinstance(exp, (int, float)) or exp < int(time.time()):
             raise ValueError("Token expired")
         return payload
     except Exception as exc:
@@ -121,6 +126,36 @@ def decode_access_token(token: str) -> dict:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"无效或过期的访问令牌: {exc}",
         ) from exc
+
+
+def to_utc_datetime(val: Union[str, datetime]) -> datetime:
+    """Normalize an ISO-8601 string or datetime object to a timezone-aware UTC datetime."""
+    if isinstance(val, datetime):
+        dt = val
+    elif isinstance(val, str):
+        raw = val.strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+    else:
+        raise TypeError(f"Unsupported datetime value: {type(val)}")
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def to_utc_date(val: Union[str, date, datetime]) -> date:
+    """Normalize a date string (YYYY-MM-DD), date, or datetime to a date."""
+    if isinstance(val, datetime):
+        return to_utc_datetime(val).date()
+    if isinstance(val, date):
+        return val
+    if isinstance(val, str):
+        raw = val.strip()
+        if len(raw) >= 10 and raw[4] == "-" and raw[7] == "-":
+            return date.fromisoformat(raw[:10])
+        return to_utc_datetime(raw).date()
+    raise TypeError(f"Unsupported date value: {type(val)}")
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,59 @@
+{
+  "pages": [
+    {
+      "path": "pages/home/index",
+      "style": {
+        "navigationBarTitleText": "CareAlong · 智能陪诊",
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/order/create",
+      "style": {
+        "navigationBarTitleText": "家庭代下单"
+      }
+    },
+    {
+      "path": "pages/watch/index",
+      "style": {
+        "navigationBarTitleText": "透明履约看板"
+      }
+    },
+    {
+      "path": "pages/profile/index",
+      "style": {
+        "navigationBarTitleText": "我的与权益钱包"
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "white",
+    "navigationBarTitleText": "CareAlong 陪诊",
+    "navigationBarBackgroundColor": "#0b4f6c",
+    "backgroundColor": "#f3f6f9"
+  },
+  "tabBar": {
+    "color": "#64748b",
+    "selectedColor": "#0b4f6c",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/home/index",
+        "text": "首页分诊"
+      },
+      {
+        "pagePath": "pages/order/create",
+        "text": "代下单"
+      },
+      {
+        "pagePath": "pages/watch/index",
+        "text": "实时围观"
+      },
+      {
+        "pagePath": "pages/profile/index",
+        "text": "权益/我的"
+      }
+    ]
+  }
+}

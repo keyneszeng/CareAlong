@@ -1,0 +1,30 @@
+{
+  "name": "CareAlong 陪诊服务平台",
+  "appid": "__UNI__ESCORT2026",
+  "description": "CareAlong 公立三甲专业陪诊与全病程健康管家微信小程序用户端",
+  "versionName": "1.0.0",
+  "versionCode": "100",
+  "vueVersion": "3",
+  "mp-weixin": {
+    "appid": "wx0000000000000000",
+    "setting": {
+      "urlCheck": false,
+      "es6": true,
+      "postcss": true,
+      "minified": true
+    },
+    "usingComponents": true,
+    "lazyCodeLoading": "requiredComponents",
+    "permission": {
+      "scope.userLocation": {
+        "desc": "用于匹配您附近的合作公立三甲医院与院内驻点服务台"
+      }
+    }
+  },
+  "h5": {
+    "title": "陪诊服务平台 · 用户端",
+    "router": {
+      "mode": "hash"
+    }
+  }
+}

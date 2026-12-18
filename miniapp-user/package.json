@@ -1,0 +1,21 @@
+{
+  "name": "medical-escort-miniapp-user",
+  "version": "1.0.0",
+  "description": "陪诊服务平台 · 用户端微信小程序（UniApp Vue 3 一核多态）",
+  "scripts": {
+    "dev:mp-weixin": "uni -p mp-weixin",
+    "build:mp-weixin": "uni build -p mp-weixin",
+    "dev:h5": "uni",
+    "build:h5": "uni build"
+  },
+  "dependencies": {
+    "@dcloudio/uni-app": "^3.0.0-4020920240930001",
+    "@dcloudio/uni-mp-weixin": "^3.0.0-4020920240930001",
+    "vue": "^3.4.21"
+  },
+  "devDependencies": {
+    "@dcloudio/uni-cli-shared": "^3.0.0-4020920240930001",
+    "@dcloudio/vite-plugin-uni": "^3.0.0-4020920240930001",
+    "vite": "^5.2.8"
+  }
+}

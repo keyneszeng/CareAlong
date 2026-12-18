@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CareAlong · 陪诊服务平台六端统一工作台</title>
+  <style>
+    :root {
+      --bg: #f3f6f9;
+      --surface: #ffffff;
+      --surface-subtle: #f8fafc;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --primary: #0b4f6c;
+      --primary-hover: #083c52;
+      --accent: #0ea5a4;
+      --accent-soft: rgba(14, 165, 164, 0.12);
+      --danger: #e11d48;
+      --danger-hover: #be123c;
+      --success: #059669;
+      --warn-bg: #fffbeb;
+      --warn-border: #f59e0b;
+      --warn-text: #92400e;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-faint: #64748b;
+      --radius-sm: 8px;
+      --radius: 14px;
+      --radius-lg: 18px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow: 0 4px 16px -4px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+      --shadow-hover: 0 10px 28px -8px rgba(11, 79, 108, 0.12);
+      --font-base: 14px;
+      --sidebar-w: 248px;
+    }
+
+    body.elder-mode {
+      --font-base: 17.5px;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+      font-size: var(--font-base);
+      background:
+        radial-gradient(900px 420px at 8% -10%, rgba(14, 165, 164, 0.10), transparent 60%),
+        radial-gradient(800px 380px at 96% 0%, rgba(11, 79, 108, 0.08), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      min-height: 100vh;
+    }
+
+    /* App Shell Layout */
+    .app-shell {
+      display: grid;
+      grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    aside.sidebar {
+      background: linear-gradient(180deg, #0b3954 0%, #082d42 100%);
+      color: #f8fafc;
+      padding: 20px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      border-right: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 4px 8px 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    }
+    .brand-mark {
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, #14b8a6 0%, #0284c7 100%);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 16px;
+      color: #ffffff;
+      box-shadow: 0 6px 14px rgba(20, 184, 166, 0.35);
+      flex-shrink: 0;
+    }
+    .brand-title { font-weight: 700; font-size: 0.98em; line-height: 1.2; letter-spacing: 0.2px; }
+    .brand-sub { font-size: 0.72em; color: #94a3b8; margin-top: 2px; }
+
+    .nav-label {
+      font-size: 0.72em;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #94a3b8;
+      padding: 0 10px;
+      margin-bottom: 4px;
+    }
+
+    nav.tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    nav.tabs button {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      color: #cbd5e1;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-family: inherit;
+      font-size: 0.9em;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    nav.tabs button:hover {
+      background: rgba(255, 255, 255, 0.07);
+      color: #ffffff;
+    }
+    nav.tabs button.active {
+      background: linear-gradient(90deg, rgba(20, 184, 166, 0.24) 0%, rgba(20, 184, 166, 0.08) 100%);
+      border-color: rgba(45, 212, 191, 0.45);
+      color: #ffffff;
+      font-weight: 600;
+      box-shadow: inset 3px 0 0 #2dd4bf;
+    }
+    .nav-icon {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.08);
+      display: inline-grid;
+      place-items: center;
+      font-size: 0.85em;
+      flex-shrink: 0;
+    }
+    nav.tabs button.active .nav-icon {
+      background: rgba(45, 212, 191, 0.22);
+      color: #5eead4;
+    }
+
+    .sidebar-foot {
+      margin-top: auto;
+      padding: 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 0.78em;
+      color: #cbd5e1;
+      line-height: 1.5;
+    }
+    .sidebar-foot strong { color: #5eead4; display: block; margin-bottom: 3px; }
+
+    /* Main Area */
+    .workspace {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    header.topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(255, 255, 255, 0.82);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 26px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.8em;
+      font-weight: 600;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+    .pill::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #94a3b8;
+    }
+    .pill.badge-ok {
+      background: #ecfdf5;
+      border-color: #a7f3d0;
+      color: #065f46;
+    }
+    .pill.badge-ok::before { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2); }
+    .user-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.8em;
+      font-weight: 600;
+      background: var(--accent-soft);
+      border: 1px solid rgba(14, 165, 164, 0.28);
+      color: var(--primary);
+      max-width: 340px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    main {
+      max-width: 1320px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 22px 26px 48px;
+    }
+
+    /* Section Hero */
+    .panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 12px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .panel-head h1 {
+      margin: 0;
+      font-size: 1.42em;
+      font-weight: 800;
+      color: var(--text);
+      letter-spacing: -0.02em;
+    }
+    .panel-head p {
+      margin: 3px 0 0;
+      font-size: 0.9em;
+      color: var(--text-muted);
+    }
+    .panel-tag {
+      font-size: 0.78em;
+      font-weight: 700;
+      color: var(--primary);
+      background: #e0f2fe;
+      border: 1px solid #bae6fd;
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+
+    /* Grid & Bento Cards */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .kpi-row {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+      transition: box-shadow 0.2s ease, border-color 0.2s ease;
+    }
+    .card:hover {
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-hover);
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 1.02em;
+      font-weight: 700;
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--surface-subtle);
+    }
+    .card h2::before {
+      content: "";
+      width: 4px;
+      height: 15px;
+      border-radius: 99px;
+      background: linear-gradient(180deg, var(--accent), var(--primary));
+    }
+
+    .kpi-card {
+      background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-sm);
+    }
+    .kpi-val {
+      font-size: 1.75em;
+      font-weight: 800;
+      color: var(--primary);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+    }
+    .kpi-lbl {
+      font-size: 0.84em;
+      color: var(--text-faint);
+      font-weight: 500;
+      margin-top: 4px;
+    }
+
+    .disclaimer {
+      background: var(--warn-bg);
+      border: 1px solid #fde68a;
+      border-left: 4px solid var(--warn-border);
+      color: var(--warn-text);
+      padding: 11px 14px;
+      border-radius: var(--radius-sm);
+      font-size: 0.88em;
+      margin-bottom: 16px;
+    }
+
+    /* Forms & Controls */
+    label {
+      display: block;
+      font-weight: 600;
+      font-size: 0.82em;
+      color: var(--text-muted);
+      margin: 10px 0 4px;
+    }
+    input, select, textarea {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: #ffffff;
+      color: var(--text);
+      font-size: 0.92em;
+      font-family: inherit;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(14, 165, 164, 0.18);
+    }
+    .topbar select {
+      width: auto;
+      max-width: 290px;
+      padding: 6px 10px;
+      font-size: 0.84em;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+    }
+    .form-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    /* Buttons */
+    button.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      background: linear-gradient(135deg, var(--primary) 0%, #0e6080 100%);
+      color: #ffffff;
+      border: 1px solid transparent;
+      padding: 8px 14px;
+      border-radius: 9px;
+      font-family: inherit;
+      font-size: 0.87em;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 10px;
+      transition: transform 0.1s ease, box-shadow 0.16s ease, background 0.16s ease;
+      box-shadow: 0 2px 6px rgba(11, 79, 108, 0.18);
+    }
+    button.btn:hover {
+      background: linear-gradient(135deg, var(--primary-hover) 0%, #0b4f6c 100%);
+      box-shadow: 0 4px 12px rgba(11, 79, 108, 0.25);
+    }
+    button.btn:active { transform: translateY(1px); }
+
+    button.btn-accent {
+      background: linear-gradient(135deg, #0ea5a4 0%, #0d9488 100%);
+      box-shadow: 0 2px 8px rgba(14, 165, 164, 0.25);
+    }
+    button.btn-accent:hover {
+      background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%);
+    }
+
+    button.btn-danger {
+      background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
+      box-shadow: 0 2px 8px rgba(225, 29, 72, 0.22);
+    }
+    button.btn-danger:hover {
+      background: linear-gradient(135deg, #be123c 0%, #9f1239 100%);
+    }
+
+    button.btn-outline {
+      background: #ffffff;
+      color: var(--primary);
+      border: 1px solid var(--border-strong);
+      box-shadow: none;
+    }
+    button.btn-outline:hover {
+      background: var(--surface-subtle);
+      border-color: var(--accent);
+      color: var(--primary);
+      box-shadow: none;
+    }
+
+    .topbar button.btn {
+      margin-top: 0;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82em;
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-top: 8px;
+    }
+    .btn-row .btn { margin-top: 0; }
+
+    /* Modern Console Output */
+    pre.output {
+      background: #0b1220;
+      color: #e2e8f0;
+      border: 1px solid #1e293b;
+      padding: 13px 15px;
+      border-radius: 10px;
+      overflow-x: auto;
+      font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+      font-size: 0.8em;
+      line-height: 1.5;
+      margin: 12px 0 0;
+      max-height: 250px;
+    }
+    .i18n-pill {
+      margin: 8px 0 4px;
+      padding: 8px 12px;
+      border-radius: 9px;
+      background: var(--accent-soft);
+      color: var(--primary);
+      font-weight: 700;
+      font-size: 0.9em;
+    }
+
+    .hidden { display: none !important; }
+
+    /* Responsive Mobile & Tablet */
+    @media (max-width: 1024px) {
+      .app-shell { grid-template-columns: 1fr; }
+      aside.sidebar {
+        position: static;
+        height: auto;
+        padding: 14px;
+      }
+      nav.tabs {
+        flex-direction: row;
+        overflow-x: auto;
+        padding-bottom: 4px;
+      }
+      nav.tabs button { width: auto; white-space: nowrap; }
+      .sidebar-foot { display: none; }
+      .grid-2 { grid-template-columns: 1fr; }
+      .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 560px) {
+      main { padding: 14px 12px 36px; }
+      header.topbar { padding: 10px 12px; }
+      .form-row { grid-template-columns: 1fr; }
+      .kpi-row { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">医</div>
+        <div>
+          <div class="brand-title">陪诊服务平台</div>
+          <div class="brand-sub">全栈自研 · 六大终端工作台</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="nav-label">业务终端</div>
+        <nav class="tabs">
+          <button class="active" onclick="switchTab('user', this)">
+            <span class="nav-icon">1</span><span>用户端（多态）</span>
+          </button>
+          <button onclick="switchTab('escort', this)">
+            <span class="nav-icon">2</span><span>陪诊师执业端</span>
+          </button>
+          <button onclick="switchTab('b2b', this)">
+            <span class="nav-icon">3</span><span>B端与院方门户</span>
+          </button>
+          <button onclick="switchTab('partner', this)">
+            <span class="nav-icon">4</span><span>城市合伙人端</span>
+          </button>
+          <button onclick="switchTab('overseas', this)">
+            <span class="nav-icon">5</span><span>海外获客 SCRM</span>
+          </button>
+          <button onclick="switchTab('hq', this)">
+            <span class="nav-icon">6</span><span>总部总控中心</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-foot">
+        <strong>安全合规底座</strong>
+        多租户硬隔离 · PII/PHI 分表加密<br />
+        LBS 电子围栏 · ABAC 结案回收<br />
+        ISO9001 不可篡改审计链
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span id="healthBadge" class="pill">健康检查中...</span>
+          <span id="currentUserBadge" class="user-pill">未登录</span>
+        </div>
+        <div class="topbar-right">
+          <select id="quickAccountSelect"></select>
+          <button class="btn btn-accent" onclick="quickLogin()">切换身份</button>
+          <button class="btn btn-outline" onclick="verifyMe()">校验JWT</button>
+          <button class="btn btn-outline" onclick="toggleElderMode()">关怀大字版</button>
+        </div>
+      </header>
+
+      <main>
+        <!-- 1. 用户端（多态） -->
+        <section id="tab-user" class="tab-panel">
+          <div class="panel-head">
+            <div>
+              <h1>用户端（一核多态）</h1>
+              <p>覆盖个人家庭代下单、专病会员、险企高客 VIP 与海外多语种就医入口</p>
+            </div>
+            <span class="panel-tag">B2C / 专病会员 / VIP</span>
+          </div>
+
+          <div class="disclaimer">
+            <strong>【就医指引免责声明】</strong>本平台精准分诊与陪诊指引仅提供就医流程协助，不构成临床医疗诊断或处方建议；急危重症请立即前往急诊或拨打 120。
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h2>精准分诊与多语种切换</h2>
+              <label>多语种视图（跨境 / 港澳 / 境内）</label>
+              <select id="i18nLocale" onchange="loadI18n()">
+                <option value="zh-CN">简体中文 (zh-CN)</option>
+                <option value="zh-TW">繁體中文 (zh-TW)</option>
+                <option value="en">English (International)</option>
+              </select>
+              <div id="i18nBanner" class="i18n-pill"></div>
+              <label>症状或就医诉求</label>
+              <textarea id="triageSymptoms" rows="2">父母近期偶发胸闷心悸，有高血压史，希望预约三甲心内科复查</textarea>
+              <button class="btn" onclick="runTriage()">运行精准分诊</button>
+              <pre id="triageOut" class="output">点击“运行精准分诊”查看匹配三甲与预计候诊标杆...</pre>
+            </div>
+
+            <div class="card">
+              <h2>家庭代下单 & 统一权益钱包核销</h2>
+              <div class="form-row">
+                <div><label>就诊人姓名</label><input id="casePatientName" value="张建国" /></div>
+                <div><label>就诊人手机号</label><input id="casePatientPhone" value="13811223344" /></div>
+              </div>
+              <div class="form-row">
+                <div><label>目标三甲医院</label><select id="caseHospitalId"></select></div>
+                <div><label>科室</label><input id="caseDept" value="心内科" /></div>
+              </div>
+              <label>绑定权益卡（可选，自动原子核销）</label>
+              <select id="caseWalletId"><option value="">不使用权益卡（常规订单）</option></select>
+              <div class="btn-row">
+                <button class="btn" onclick="createCase()">提交服务个案</button>
+                <button class="btn btn-outline" onclick="loadMyWallets()">刷新我的权益钱包</button>
+              </div>
+              <pre id="caseCreateOut" class="output">提交后自动绑定唯一主责健康管家并生成异地家属围观链接...</pre>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h2>我的服务个案与加密详情查看</h2>
+              <div class="btn-row">
+                <button class="btn" onclick="loadMyCases()">加载个案列表</button>
+                <input id="caseDetailId" value="case_001" style="max-width:170px;" />
+                <button class="btn btn-outline" onclick="loadCaseDetail()">查看解密详情</button>
+              </div>
+              <pre id="myCasesOut" class="output">点击“加载个案列表”查看当前身份可见个案...</pre>
+            </div>
+
+            <div class="card">
+              <h2>异地家属透明履约看板（免登录实时围观）</h2>
+              <div class="btn-row">
+                <input id="watchTokenInput" value="watch_demo_2026_001" style="max-width:250px;" />
+                <button class="btn btn-accent" onclick="loadFamilyWatch()">查询实时节点</button>
+              </div>
+              <pre id="watchOut" class="output">加载中...</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. 陪诊师执业端 -->
+        <section id="tab-escort" class="tab-panel hidden">
+          <div class="panel-head">
+            <div>
+              <h1>陪诊师执业端</h1>
+              <p>LBS 电子围栏防作弊打卡、动态 ABAC 隐私窗口、AI 语音纪要与报告 OCR 提取</p>
+            </div>
+            <span class="panel-tag">LMS 持证 · 弱网兜底</span>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h2>我的执行工单 & LBS 电子围栏打卡</h2>
+              <div class="btn-row">
+                <button class="btn btn-outline" onclick="loadWorkOrders()">刷新工单列表</button>
+                <input id="escortWoId" value="wo_001" style="max-width:150px;" />
+                <select id="escortNodeCode" style="max-width:210px;">
+                  <option value="ARRIVED">ARRIVED（抵达医院）</option>
+                  <option value="REGISTERED" selected>REGISTERED（已取号）</option>
+                  <option value="WAITING">WAITING（候诊中）</option>
+                  <option value="IN_CONSULT">IN_CONSULT（已进诊室）</option>
+                  <option value="EXAM">EXAM（辅助检查）</option>
+                  <option value="COMPLETED">COMPLETED（完成陪诊）</option>
+                </select>
+              </div>
+              <div class="btn-row">
+                <button class="btn" onclick="submitCheckin(39.9126, 116.4168)">院内合规定位打卡（约15米）</button>
+                <button class="btn btn-danger" onclick="submitCheckin(39.9800, 116.4168)">模拟院外作弊打卡（超500米拦截）</button>
+              </div>
+              <pre id="checkinOut" class="output">等待刷新工单或打卡...</pre>
+            </div>
+
+            <div class="card">
+              <h2>动态 ABAC 患者简报 & 结案权限回收</h2>
+              <div class="btn-row">
+                <button class="btn btn-outline" onclick="loadPatientBrief()">查看脱敏病史与虚拟号</button>
+                <button class="btn btn-danger" onclick="closeWorkOrder()">结案并自动回收ABAC + 生成T+3清分</button>
+              </div>
+              <label>陪诊语音口述（AI 一键结构化提取并入库自动生成随访）</label>
+              <textarea id="voiceTranscript" rows="2">医生建议继续每日口服阿托伐他汀20mg，注意低盐饮食，14天后复查心电图和血脂。</textarea>
+              <div class="btn-row">
+                <button class="btn btn-accent" onclick="runVoiceSummary()">1. AI 语音结构化提取</button>
+                <button class="btn" onclick="submitConsultationNote()">2. 提交诊中纪要并生成随访</button>
+              </div>
+              <pre id="escortOut" class="output">请先切换为“陪诊端：陈思远”进行操作...</pre>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>AI 检验报告 OCR 异常指标辅助提取</h2>
+            <label>检验报告 OCR 识别文本</label>
+            <textarea id="ocrInputText" rows="2">检验结果：空腹血糖 7.2 mmol/L，LDL-C 3.8 mmol/L，HbA1c 6.7%，收缩压 146 mmHg</textarea>
+            <button class="btn btn-accent" onclick="runOcrReport()">提取异常指标</button>
+            <pre id="ocrOut" class="output">点击“提取异常指标”测试报告结构化解析...</pre>
+          </div>
+        </section>
+
+        <!-- 3. B端与院方门户 -->
+        <section id="tab-b2b" class="tab-panel hidden">
+          <div class="panel-head">
+            <div>
+              <h1>B端机构与三甲院方门户</h1>
+              <p>险企/企业零病历聚合权益看板与公立三甲 B2H 四步入驻、公益义诊台账</p>
+            </div>
+            <span class="panel-tag">物理零病历暴露</span>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h2>险企 / 企业机构门户（零病历汇总看板）</h2>
+              <div class="btn-row">
+                <button class="btn" onclick="loadB2BReport()">拉取零病历核销报表</button>
+                <button class="btn btn-outline" onclick="loadB2BWallets()">查看脱敏权益池</button>
+                <button class="btn btn-danger" onclick="testB2BPhiBlock()">验证B端查个体病历403拦截</button>
+              </div>
+              <pre id="b2bOut" class="output">请切换为“B端门户：鼎盛人寿运营官”或“总部总控”...</pre>
+            </div>
+
+            <div class="card">
+              <h2>B2H 公立三甲四步入驻与公益活动管理</h2>
+              <div class="btn-row">
+                <button class="btn" onclick="loadB2HProjects()">刷新驻点与公益台账</button>
+              </div>
+              <div class="form-row" style="margin-top:8px;">
+                <div>
+                  <label>项目 ID / 推进阶段</label><input id="b2hProjectId" value="b2h_001" style="margin-bottom:6px;" />
+                  <select id="b2hStage">
+                    <option value="ASSESSMENT">ASSESSMENT（需求评估）</option>
+                    <option value="DESIGN">DESIGN（方案设计）</option>
+                    <option value="STATIONED">STATIONED（团队派驻）</option>
+                    <option value="OPERATING" selected>OPERATING（运营迭代）</option>
+                  </select>
+                </div>
+                <div><label>月度服务例数</label><input id="b2hCases" type="number" value="215" /></div>
+              </div>
+              <button class="btn btn-accent" onclick="advanceB2HStage()">更新驻点阶段与月报</button>
+              <div class="form-row" style="margin-top:8px;">
+                <div><label>公益活动名称</label><input id="welfareTitle" value="社区心脑血管专家义诊" /></div>
+                <div>
+                  <label>活动类型</label>
+                  <select id="welfareType">
+                    <option value="FREE_CLINIC">院外公益义诊</option>
+                    <option value="SCHOOL_LECTURE">进校健康讲座</option>
+                    <option value="TCM_NIGHT_MARKET">中医药文化夜市</option>
+                  </select>
+                </div>
+              </div>
+              <button class="btn btn-outline" onclick="createWelfareEvent()">新增公益活动记录</button>
+              <pre id="b2hOut" class="output">请切换为“院方门户”或“总部总控”...</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. 城市合伙人端 -->
+        <section id="tab-partner" class="tab-panel hidden">
+          <div class="panel-head">
+            <div>
+              <h1>城市合伙人联营工作台</h1>
+              <p>多租户隔离属地陪诊师 LMS 持证审批、跨城接单派发与 T+3 锁定期清分对账</p>
+            </div>
+            <span class="panel-tag">4城自营 + N城合伙人</span>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h2>本地陪诊师 LMS 持证管理与派单</h2>
+              <div class="btn-row">
+                <button class="btn" onclick="loadPartnerEscorts()">查看本租户陪诊师</button>
+                <input id="certEscortId" value="u_escort_uncert" style="max-width:170px;" />
+                <button class="btn btn-accent" onclick="certifyEscort()">LMS 持证通过</button>
+              </div>
+              <div class="form-row" style="margin-top:8px;">
+                <div><label>待派发工单 ID</label><input id="dispatchWoId" value="wo_001" /></div>
+                <div><label>指派陪诊师 ID</label><input id="dispatchEscortId" value="u_escort_hz" /></div>
+              </div>
+              <button class="btn" onclick="dispatchWorkOrder()">执行工单派发（校验LMS与同租户）</button>
+              <pre id="partnerEscortsOut" class="output">请切换为“合伙人端：杭州合伙人负责人”或“总部总控”...</pre>
+            </div>
+
+            <div class="card">
+              <h2>T+3 锁定期三方清分台账（多租户强隔离）</h2>
+              <button class="btn btn-accent" onclick="loadSettlements()">查看本城市分润台账</button>
+              <pre id="settlementOut" class="output">仅展示当前合伙人租户分润记录...</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. 海外获客 SCRM -->
+        <section id="tab-overseas" class="tab-panel hidden">
+          <div class="panel-head">
+            <div>
+              <h1>海外获客 SCRM（独立分区）</h1>
+              <p>承接海外多语种咨询线索，强制前置签署《跨境医疗数据授权书》后方可转入国内主库</p>
+            </div>
+            <span class="panel-tag">跨境数据分区隔离</span>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h2>新建海外独立分区线索</h2>
+              <div class="form-row">
+                <div><label>客户称呼</label><input id="ovAlias" value="Ms. Lim Wei Ling" /></div>
+                <div><label>获客渠道</label><input id="ovChannel" value="YOUTUBE" /></div>
+              </div>
+              <label>来华就医诉求摘要</label>
+              <input id="ovIntent" value="Tier-3A oncology consultation and bilingual escort in Shanghai" />
+              <button class="btn" onclick="createOverseasLead()">录入海外线索库</button>
+            </div>
+
+            <div class="card">
+              <h2>跨境数据授权门禁 & 转国内主库</h2>
+              <label>目标线索 ID</label>
+              <input id="ovLeadId" value="lead_intl_001" />
+              <div class="btn-row">
+                <button class="btn" onclick="loadOverseasLeads()">刷新海外线索</button>
+                <button class="btn btn-danger" onclick="convertOverseasLead()">未签直接转国内（测403）</button>
+                <button class="btn btn-accent" onclick="signAndConvertLead()">签署授权书并转入国内</button>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <h2>海外 SCRM 响应日志</h2>
+            <pre id="overseasOut" class="output">请切换为“海外SCRM：Sophia”或“总部总控”...</pre>
+          </div>
+        </section>
+
+        <!-- 6. 总部总控中心 -->
+        <section id="tab-hq" class="tab-panel hidden">
+          <div class="panel-head">
+            <div>
+              <h1>总部总控中心</h1>
+              <p>全国三甲资源监控、双责任人跨城转诊总调度与 ISO9001 不可篡改审计链验签</p>
+            </div>
+            <span class="panel-tag">HQ 全局总控</span>
+          </div>
+
+          <div class="kpi-row">
+            <div class="kpi-card"><div class="kpi-val" id="kpiCases">-</div><div class="kpi-lbl">全量服务个案</div></div>
+            <div class="kpi-card"><div class="kpi-val" id="kpiOrders">-</div><div class="kpi-lbl">属地执行工单</div></div>
+            <div class="kpi-card"><div class="kpi-val" id="kpiWait">-</div><div class="kpi-lbl">平均候诊时长(分)</div></div>
+            <div class="kpi-card"><div class="kpi-val" id="kpiAudit">-</div><div class="kpi-lbl">ISO9001审计链校验</div></div>
+          </div>
+
+          <div class="card">
+            <h2>双责任人跨城转诊 & ISO9001 不可篡改审计链</h2>
+            <div class="btn-row">
+              <button class="btn" onclick="loadHqOverview()">刷新全局总控看板</button>
+              <button class="btn btn-accent" onclick="dispatchCrossCity()">派发北京→杭州跨城转诊工单（主责不转移）</button>
+              <button class="btn btn-outline" onclick="loadAuditLogs()">校验并导出 ISO9001 审计日志</button>
+            </div>
+            <pre id="hqOut" class="output">请切换为“总部总控：平台总控管理员”...</pre>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
